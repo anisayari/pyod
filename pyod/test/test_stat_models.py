@@ -7,12 +7,7 @@ import os
 import sys
 
 import unittest
-from sklearn.utils.testing import assert_equal
-# noinspection PyProtectedMember
-from sklearn.utils.testing import assert_allclose
-from sklearn.utils.testing import assert_raises
-from sklearn.utils.testing import assert_greater_equal
-from sklearn.utils.testing import assert_less_equal
+from numpy.testing import assert_allclose, assert_equal, assert_raises
 
 import numpy as np
 
@@ -31,8 +26,9 @@ class TestStatModels(unittest.TestCase):
         self.b = [1, 2, 1, 2, 2, 1, 0, 2]
         self.w = [2, 2, 1, 2, 4, 1, 0, 2]
 
-        self.mat = np.random.rand(10, 20)
-        self.w_mat = np.random.rand(10, 1)
+        rng = np.random.RandomState(221)
+        self.mat = rng.uniform(size=(10, 20))
+        self.w_mat = rng.uniform(size=20)
 
         self.X = np.array([[1, 2, 3],
                            [3, 4, 5],
@@ -65,8 +61,44 @@ class TestStatModels(unittest.TestCase):
         pear_mat = pearsonr_mat(self.mat, self.w_mat)
         assert_equal(pear_mat.shape, (10, 10))
 
-        assert_greater_equal(np.min(pear_mat), -1)
-        assert_less_equal(np.max(pear_mat), 1)
+        self.assertGreaterEqual(np.min(pear_mat), -1)
+        self.assertLessEqual(np.max(pear_mat), 1)
+
+    def test_tall_and_wide_matrices_match_numpy_row_correlations(self):
+        for matrix in (self.mat, self.mat.T):
+            expected = np.corrcoef(matrix)
+            assert_allclose(pearsonr_mat(matrix), expected, atol=1e-14)
+            assert_allclose(pearsonr_mat(matrix, np.ones(matrix.shape[1])), expected, atol=1e-14)
+        opposite = np.array([[1., 2.], [1., 2.], [1., 2.], [2., 1.]])
+        assert_allclose(pearsonr_mat(opposite)[-2, -1], -1.)
+
+    def test_frequency_weights_match_repeated_observations(self):
+        weights = np.arange(self.mat.shape[1]) % 4
+        expected = np.corrcoef(np.repeat(self.mat, weights, axis=1))
+        assert_allclose(pearsonr_mat(self.mat, weights), expected, atol=1e-14)
+        assert_allclose(pearsonr_mat(self.mat, weights[:, None]), expected, atol=1e-14)
+        assert_allclose(wpearsonr(self.mat[1], self.mat[2], weights), expected[1, 2])
+        assert_allclose(pearsonr_mat(self.mat * 1e230, weights * 1e250), expected, atol=1e-14)
+
+    def test_invalid_weights_are_not_silently_broadcast(self):
+        for weights in ([1], [-1, 1], [0, 0], [1, np.inf], [1, np.nan], [[1, 2]]):
+            with assert_raises(ValueError):
+                wpearsonr([1, 2], [2, 1], weights)
+            with assert_raises(ValueError):
+                pearsonr_mat([[1, 2], [2, 1]], weights)
+        with assert_raises(ValueError):
+            wpearsonr([1, 2], [1], [1, 2])
+
+    def test_constant_rows_are_only_undefined_off_the_diagonal(self):
+        result = pearsonr_mat([[1., 1., 1.], [1., 2., 3.]], [1, 2, 3])
+        self.assertTrue(np.isnan(result[0, 1]))
+        self.assertTrue(np.isnan(result[1, 0]))
+        assert_equal(result.diagonal(), np.ones(2))
+
+    def test_no_unsigned_wraparound_or_squaring_overflow(self):
+        pixels = np.array([[255, 0], [0, 255]], dtype=np.uint8)
+        assert_allclose(pairwise_distances_no_broadcast(pixels, np.zeros_like(pixels)), [255., 255.])
+        assert_allclose(pairwise_distances_no_broadcast([[3e250, 4e250]], [[0., 0.]]), [5e250])
 
     def tearDown(self):
         pass

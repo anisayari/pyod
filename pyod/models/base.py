@@ -172,11 +172,9 @@ class BaseDetector(BaseEstimator):
 
         Returns
         -------
-        outlier_labels : numpy array of shape (n_samples,)
-            For each observation, tells whether or not
-            it should be considered as an outlier according to the
-            fitted model. Return the outlier probability, ranging
-            in [0,1].
+        probabilities : numpy array of shape (n_samples, n_classes)
+            Columns zero and one contain the inlier and outlier
+            probabilities, respectively.
         """
 
         check_is_fitted(self, ['decision_scores_', 'threshold_', 'labels_'])
@@ -184,7 +182,7 @@ class BaseDetector(BaseEstimator):
 
         test_scores = self.decision_function(X)
 
-        probs = np.zeros([X.shape[0], int(self._classes)])
+        probs = np.zeros([len(test_scores), int(self._classes)])
         if method == 'linear':
             scaler = MinMaxScaler().fit(train_scores.reshape(-1, 1))
             probs[:, 1] = scaler.transform(

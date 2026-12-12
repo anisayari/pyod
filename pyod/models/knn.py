@@ -8,9 +8,13 @@ from __future__ import print_function
 
 import numpy as np
 from sklearn.neighbors import NearestNeighbors
-from sklearn.neighbors import KDTree
 from sklearn.utils import check_array
 from sklearn.utils.validation import check_is_fitted
+
+try:
+    from sklearn.utils.validation import validate_data
+except ImportError:  # scikit-learn before 1.6
+    validate_data = None
 
 from .base import BaseDetector
 
@@ -111,6 +115,13 @@ class KNN(BaseDetector):
 
     Attributes
     ----------
+    neigh_ : fitted sklearn.neighbors.NearestNeighbors
+        Shared search index. Training scores exclude the row itself. An
+        explicit query uses all fitted points, including exact matches.
+
+    tree_ : tree or None
+        Fitted index for a tree backend, or None for brute-force search.
+
     decision_scores_ : numpy array of shape (n_samples,)
         The outlier scores of the training data.
         The higher, the more abnormal. Outliers tend to have higher
@@ -131,9 +142,9 @@ class KNN(BaseDetector):
 
     def __init__(self, contamination=0.1, n_neighbors=5, method='largest',
                  radius=1.0, algorithm='auto', leaf_size=30,
-                 metric='minkowski', p=2, metric_params=None, n_jobs=1,
-                 **kwargs):
-        super(KNN, self).__init__(contamination=contamination)
+                 metric='minkowski', p=2, metric_params=None, n_jobs=1):
+        # As in LOF, validate parameters at fit time, after set_params.
+        self.contamination = contamination
         self.n_neighbors = n_neighbors
         self.method = method
         self.radius = radius
@@ -144,15 +155,14 @@ class KNN(BaseDetector):
         self.metric_params = metric_params
         self.n_jobs = n_jobs
 
-        self.neigh_ = NearestNeighbors(n_neighbors=self.n_neighbors,
-                                       radius=self.radius,
-                                       algorithm=self.algorithm,
-                                       leaf_size=self.leaf_size,
-                                       metric=self.metric,
-                                       p=self.p,
-                                       metric_params=self.metric_params,
-                                       n_jobs=self.n_jobs,
-                                       **kwargs)
+    def __sklearn_tags__(self):
+        from sklearn.utils import ClassifierTags
+        tags = super(KNN, self).__sklearn_tags__()
+        tags.input_tags.sparse = True
+        # The detector is unsupervised, but predict_proba always describes
+        # the same two outcomes (normal, outlier), even with target labels.
+        tags.classifier_tags = ClassifierTags(multi_class=False)
+        return tags
 
     def fit(self, X, y=None):
         """Fit detector. y is optional for unsupervised methods.
@@ -166,18 +176,31 @@ class KNN(BaseDetector):
             The ground truth of the input samples (labels).
         """
 
-        # validate inputs X and y (optional)
-        X = check_array(X)
+        self._validate_contamination()
+        if self.method not in ('largest', 'mean', 'median'):
+            raise ValueError("method must be 'largest', 'mean' or 'median'")
+        if validate_data is not None:
+            X = validate_data(self, X, accept_sparse='csr')
+        else:
+            X = check_array(X, accept_sparse='csr')
+        self.n_features_in_ = X.shape[1]
         self._set_n_classes(y)
+        self._classes = 2
 
-        self.tree_ = KDTree(X, leaf_size=self.leaf_size, metric=self.metric)
-        self.neigh_.fit(X)
-
-        dist_arr, _ = self.neigh_.kneighbors(n_neighbors=self.n_neighbors,
-                                             return_distance=True)
-        dist = self._get_dist_by_method(dist_arr)
-
-        self.decision_scores_ = dist.ravel()
+        # Build once per fit, including after set_params or cloning. Omitting
+        # X here excludes each training point from its own neighborhood.
+        neighbors = NearestNeighbors(
+            n_neighbors=self.n_neighbors, radius=self.radius,
+            algorithm=self.algorithm, leaf_size=self.leaf_size,
+            metric=self.metric, p=self.p, metric_params=self.metric_params,
+            n_jobs=self.n_jobs)
+        neighbors.fit(X)
+        distances, _ = neighbors.kneighbors(return_distance=True)
+        self.neigh_ = neighbors
+        # Preserve access to the index on tree backends. Brute-force search,
+        # e.g. for cosine or sparse data, does not have a tree.
+        self.tree_ = getattr(neighbors, '_tree', None)
+        self.decision_scores_ = self._get_dist_by_method(distances).ravel()
         self._process_decision_scores()
 
         return self
@@ -200,27 +223,21 @@ class KNN(BaseDetector):
         anomaly_scores : numpy array of shape (n_samples,)
             The anomaly score of the input samples.
         """
-        check_is_fitted(self, ['tree_', 'decision_scores_',
-                               'threshold_', 'labels_'])
+        check_is_fitted(self, ['neigh_', 'decision_scores_', 'threshold_', 'labels_'])
+        if validate_data is not None:
+            X = validate_data(self, X, reset=False, accept_sparse='csr')
+        else:
+            X = check_array(X, accept_sparse='csr')
 
-        X = check_array(X)
-
-        # initialize the output score
-        pred_scores = np.zeros([X.shape[0], 1])
-
-        for i in range(X.shape[0]):
-            x_i = X[i, :]
-            x_i = np.asarray(x_i).reshape(1, x_i.shape[0])
-
-            # get the distance of the current point
-            dist_arr, _ = self.tree_.query(x_i, k=self.n_neighbors)
-            dist = self._get_dist_by_method(dist_arr)
-            pred_score_i = dist[-1]
-
-            # record the current item
-            pred_scores[i, :] = pred_score_i
-
-        return pred_scores.ravel()
+        # Use the same metric, p, weights and algorithm as training. Bound
+        # the size of the distance and index arrays returned for a query.
+        block_size = max(1, 1000000 // self.neigh_.n_neighbors)
+        scores = np.empty(X.shape[0], dtype=float)
+        for start in range(0, X.shape[0], block_size):
+            block = X[start:start + block_size]
+            distances, _ = self.neigh_.kneighbors(block, return_distance=True)
+            scores[start:start + block_size] = self._get_dist_by_method(distances)
+        return scores
 
     def _get_dist_by_method(self, dist_arr):
         """Internal function to decide how to process passed in distance array
@@ -242,3 +259,4 @@ class KNN(BaseDetector):
             return np.mean(dist_arr, axis=1)
         elif self.method == 'median':
             return np.median(dist_arr, axis=1)
+        raise ValueError("method must be 'largest', 'mean' or 'median'")

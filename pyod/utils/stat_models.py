@@ -15,10 +15,6 @@ from sklearn.utils.validation import check_array
 from sklearn.utils.validation import check_consistent_length
 
 
-# TODO: disable p value calculation due to python 2.7 break
-# from scipy.special import betainc
-
-
 def pairwise_distances_no_broadcast(X, Y):
     """Utility function to calculate row-wise euclidean distance of two matrix.
     Different from pair-wise calculation, this function would not broadcast.
@@ -39,8 +35,10 @@ def pairwise_distances_no_broadcast(X, Y):
     distance : array of shape (n_samples,)
         Row-wise euclidean distance of X and Y
     """
-    X = check_array(X)
-    Y = check_array(Y)
+    # Promote integer inputs before subtraction. For example,
+    # uint8(0) - uint8(255) wraps to 1 without promotion.
+    X = check_array(X, dtype=np.float64)
+    Y = check_array(Y, dtype=np.float64)
 
     if X.shape[0] != Y.shape[0] or X.shape[1] != Y.shape[1]:
         raise ValueError("pairwise_distances_no_broadcast function receive"
@@ -67,8 +65,47 @@ def _pairwise_distances_no_broadcast_helper(X, Y):  # pragma: no cover
         Intermediate results. Do not use.
 
     """
-    euclidean_sq = np.square(Y - X)
-    return np.sqrt(np.sum(euclidean_sq, axis=1)).ravel()
+    distances = np.empty(X.shape[0])
+    for row in range(X.shape[0]):
+        length = 0.
+        for col in range(X.shape[1]):
+            length = np.hypot(length, X[row, col] - Y[row, col])
+        distances[row] = length
+    return distances
+
+
+def _normalized_rows(mat, weights):
+    """Center and normalize once, then correlate pairs with dot products."""
+    rows = check_array(mat, dtype=np.float64, ensure_min_features=2)
+    if weights is None:
+        weights = np.ones(rows.shape[1])
+    else:
+        weights = np.asarray(weights, dtype=np.float64)
+        if weights.ndim == 2 and weights.shape[1] == 1:
+            weights = weights.ravel()
+        if weights.ndim != 1:
+            raise ValueError("Provide one weight per feature")
+        check_consistent_length(rows.T, weights)
+        if (not np.isfinite(weights).all() or np.any(weights < 0)
+                or not np.any(weights > 0)):
+            raise ValueError("Weights must be finite, nonnegative and have positive sum")
+        if np.any(weights == 0):
+            active = weights > 0
+            rows = rows[:, active]
+            weights = weights[active]
+
+    # Scaling by a positive constant leaves Pearson correlation unchanged.
+    # Do this before summation to avoid overflow with large inputs.
+    weights = weights / weights.max()
+    weights /= weights.sum()
+    scales = np.max(np.abs(rows), axis=1, keepdims=True)
+    scaled = rows / np.where(scales > 0, scales, 1.)
+    centered = (scaled - scaled.dot(weights)[:, None]) * np.sqrt(weights)
+    norms = np.linalg.norm(centered, axis=1, keepdims=True)
+    # Exact constants can acquire tiny residuals through weighted rounding.
+    undefined = (np.ptp(scaled, axis=1) == 0) | (norms.ravel() == 0)
+    norms[undefined] = np.nan
+    return centered / norms
 
 
 def wpearsonr(x, y, w=None):
@@ -91,60 +128,18 @@ def wpearsonr(x, y, w=None):
 
     Returns
     -------
-    scores : float in range of [-1,1]
-        Weighted Pearson Correlation between x and y.
-
+    scores : float or tuple
+        With weights, return a coefficient in [-1, 1], or NaN for a
+        constant input. Without weights preserve scipy's (r, p) result.
     """
-
-    # unweighted version
-    # note the return is different
-    # TODO: fix output differences
     if w is None:
         return pearsonr(x, y)
-
-    x = np.asarray(x)
-    y = np.asarray(y)
-    w = np.asarray(w)
-
-    check_consistent_length([x, y, w])
-    # n = len(x)
-
-    w_sum = w.sum()
-    mx = np.sum(x * w) / w_sum
-    my = np.sum(y * w) / w_sum
-
-    xm, ym = (x - mx), (y - my)
-
-    r_num = np.sum(xm * ym * w) / w_sum
-
-    xm2 = np.sum(xm * xm * w) / w_sum
-    ym2 = np.sum(ym * ym * w) / w_sum
-
-    r_den = np.sqrt(xm2 * ym2)
-    r = r_num / r_den
-
-    r = max(min(r, 1.0), -1.0)
-
-    # TODO: disable p value calculation due to python 2.7 break
-    #    df = n_train_ - 2
-    #
-    #    if abs(r) == 1.0:
-    #        prob = 0.0
-    #    else:
-    #        t_squared = r ** 2 * (df / ((1.0 - r) * (1.0 + r)))
-    #        prob = _betai(0.5 * df, 0.5, df / (df + t_squared))
-    return r  # , prob
-
-
-#####################################
-#      PROBABILITY CALCULATIONS     #
-#####################################
-
-# TODO: disable p value calculation due to python 2.7 break
-# def _betai(a, b, x):
-#     x = np.asarray(x)
-#     x = np.where(x < 1.0, x, 1.0)  # if x > 1 then return 1.0
-#     return betainc(a, b, x)
+    x, y = np.asarray(x), np.asarray(y)
+    if x.ndim != 1 or y.ndim != 1:
+        raise ValueError("Expected one-dimensional samples")
+    check_consistent_length(x, y)
+    rows = _normalized_rows([x, y], w)
+    return float(np.clip(rows[0].dot(rows[1]), -1., 1.))
 
 
 def pearsonr_mat(mat, w=None):
@@ -156,30 +151,16 @@ def pearsonr_mat(mat, w=None):
         Input matrix.
 
     w : numpy array of shape (n_features,)
-        Weights.
+        One finite nonnegative weight per feature, with positive sum.
 
     Returns
     -------
     pear_mat : numpy array of shape (n_samples, n_samples)
-        Row-wise pearson score matrix.
-
+        Row-wise Pearson correlations. The diagonal is one. Off-diagonal
+        entries involving a constant row are undefined (NaN).
     """
-    mat = check_array(mat)
-    n_row = mat.shape[0]
-    n_col = mat.shape[1]
-    pear_mat = np.full([n_row, n_row], 1).astype(float)
-
-    if w is not None:
-        for cx in range(n_row):
-            for cy in range(cx + 1, n_row):
-                curr_pear = wpearsonr(mat[cx, :], mat[cy, :], w)
-                pear_mat[cx, cy] = curr_pear
-                pear_mat[cy, cx] = curr_pear
-    else:
-        for cx in range(n_col):
-            for cy in range(cx + 1, n_row):
-                curr_pear = pearsonr(mat[cx, :], mat[cy, :])[0]
-                pear_mat[cx, cy] = curr_pear
-                pear_mat[cy, cx] = curr_pear
-
-    return pear_mat
+    rows = _normalized_rows(mat, w)
+    correlations = rows.dot(rows.T)
+    np.clip(correlations, -1., 1., out=correlations)
+    np.fill_diagonal(correlations, 1.)
+    return correlations

@@ -7,15 +7,8 @@ import os
 import sys
 
 import unittest
-# noinspection PyProtectedMember
-from sklearn.utils.testing import assert_allclose
-from sklearn.utils.testing import assert_array_less
-from sklearn.utils.testing import assert_equal
-from sklearn.utils.testing import assert_greater
-from sklearn.utils.testing import assert_greater_equal
-from sklearn.utils.testing import assert_less_equal
-from sklearn.utils.testing import assert_raises
-from sklearn.utils.testing import assert_true
+from numpy.testing import assert_allclose, assert_array_less
+from numpy.testing import assert_equal, assert_raises
 from sklearn.utils.estimator_checks import check_estimator
 
 from sklearn.metrics import roc_auc_score
@@ -46,15 +39,15 @@ class TestKnn(unittest.TestCase):
         check_estimator(self.clf)
 
     def test_parameters(self):
-        assert_true(hasattr(self.clf, 'decision_scores_') and
+        self.assertTrue(hasattr(self.clf, 'decision_scores_') and
                     self.clf.decision_scores_ is not None)
-        assert_true(hasattr(self.clf, 'labels_') and
+        self.assertTrue(hasattr(self.clf, 'labels_') and
                     self.clf.labels_ is not None)
-        assert_true(hasattr(self.clf, 'threshold_') and
+        self.assertTrue(hasattr(self.clf, 'threshold_') and
                     self.clf.threshold_ is not None)
-        assert_true(hasattr(self.clf, '_mu') and
+        self.assertTrue(hasattr(self.clf, '_mu') and
                     self.clf._mu is not None)
-        assert_true(hasattr(self.clf, '_sigma') and
+        self.assertTrue(hasattr(self.clf, '_sigma') and
                     self.clf._sigma is not None)
 
     def test_train_scores(self):
@@ -67,7 +60,7 @@ class TestKnn(unittest.TestCase):
         assert_equal(pred_scores.shape[0], self.X_test.shape[0])
 
         # check performance
-        assert_greater(roc_auc_score(self.y_test, pred_scores), self.roc_floor)
+        self.assertGreater(roc_auc_score(self.y_test, pred_scores), self.roc_floor)
 
     def test_prediction_labels(self):
         pred_labels = self.clf.predict(self.X_test)
@@ -75,18 +68,18 @@ class TestKnn(unittest.TestCase):
 
     def test_prediction_proba(self):
         pred_proba = self.clf.predict_proba(self.X_test)
-        assert_greater_equal(pred_proba.min(), 0)
-        assert_less_equal(pred_proba.max(), 1)
+        self.assertGreaterEqual(pred_proba.min(), 0)
+        self.assertLessEqual(pred_proba.max(), 1)
 
     def test_prediction_proba_linear(self):
         pred_proba = self.clf.predict_proba(self.X_test, method='linear')
-        assert_greater_equal(pred_proba.min(), 0)
-        assert_less_equal(pred_proba.max(), 1)
+        self.assertGreaterEqual(pred_proba.min(), 0)
+        self.assertLessEqual(pred_proba.max(), 1)
 
     def test_prediction_proba_unify(self):
         pred_proba = self.clf.predict_proba(self.X_test, method='unify')
-        assert_greater_equal(pred_proba.min(), 0)
-        assert_less_equal(pred_proba.max(), 1)
+        self.assertGreaterEqual(pred_proba.min(), 0)
+        self.assertLessEqual(pred_proba.max(), 1)
 
     def test_prediction_proba_parameter(self):
         with assert_raises(ValueError):
