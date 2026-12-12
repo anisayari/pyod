@@ -11,12 +11,17 @@ import warnings
 from collections import defaultdict
 
 import abc
-from sklearn.externals.funcsigs import signature
-from sklearn.externals import six
+try:
+    from inspect import signature
+except ImportError:  # Python 2 with older scikit-learn
+    from sklearn.externals.funcsigs import signature
+
+import six
 
 import numpy as np
 from scipy.special import erf
 from scipy.stats import scoreatpercentile
+from sklearn.base import BaseEstimator
 from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import roc_auc_score
 from sklearn.utils.validation import check_is_fitted
@@ -27,7 +32,7 @@ from ..utils.utility import precision_n_scores
 
 
 @six.add_metaclass(abc.ABCMeta)
-class BaseDetector(object):
+class BaseDetector(BaseEstimator):
     """Abstract class for all outlier detection algorithms.
 
     Parameters
@@ -59,11 +64,13 @@ class BaseDetector(object):
     @abc.abstractmethod
     def __init__(self, contamination=0.1):
 
-        if not (0. < contamination <= 0.5):
-            raise ValueError("contamination must be in (0, 0.5], "
-                             "got: %f" % contamination)
-
         self.contamination = contamination
+        self._validate_contamination()
+
+    def _validate_contamination(self):
+        if not (0. < self.contamination <= 0.5):
+            raise ValueError("contamination must be in (0, 0.5], "
+                             "got: %f" % self.contamination)
 
     # noinspection PyIncorrectDocstring
     @abc.abstractmethod
@@ -187,9 +194,13 @@ class BaseDetector(object):
 
         elif method == 'unify':
             # turn output into probability
-            pre_erf_score = (test_scores - self._mu) / (
-                    self._sigma * np.sqrt(2))
-            erf_score = erf(pre_erf_score)
+            if self._sigma == 0:
+                # The limiting probability for constant training scores.
+                erf_score = (test_scores > self._mu).astype(float)
+            else:
+                pre_erf_score = (test_scores - self._mu) / (
+                        self._sigma * np.sqrt(2))
+                erf_score = erf(pre_erf_score)
             probs[:, 1] = erf_score.clip(0, 1).ravel()
             probs[:, 0] = 1 - probs[:, 1]
             return probs
@@ -225,8 +236,8 @@ class BaseDetector(object):
         ranks = np.searchsorted(sorted_train_scores, test_scores)
 
         if normalized:
-            # return normalized ranks
-            ranks = ranks / ranks.max()
+            # Rank against the same training distribution in every batch.
+            ranks = ranks / len(sorted_train_scores)
         return ranks
 
     def fit_predict_score(self, X, y, scoring='roc_auc_score'):
@@ -315,7 +326,7 @@ class BaseDetector(object):
         self._classes = 2  # default as binary classification
         if y is not None:
             check_classification_targets(y)
-            self._classes = len(np.unique(y))
+            self._classes = max(2, len(np.unique(y)))
             warnings.warn(
                 "y should not be presented in unsupervised learning.")
         return self

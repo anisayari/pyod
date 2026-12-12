@@ -9,8 +9,8 @@ from __future__ import print_function
 
 import numpy as np
 from scipy import sparse
-from sklearn.externals import six
-from sklearn.externals.joblib import cpu_count
+import six
+from joblib import cpu_count
 
 
 def _get_n_jobs(n_jobs):

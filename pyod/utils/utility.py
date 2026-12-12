@@ -58,16 +58,19 @@ def check_parameter(param, low=MIN_INT, high=MAX_INT, param_name='',
     """
 
     # param, low and high should all be numerical
-    if not isinstance(param, (numbers.Integral, np.integer, np.float)):
+    if not isinstance(param, numbers.Real):
         raise TypeError('{param_name} is set to {param} Not numerical'.format(
             param=param, param_name=param_name))
 
-    if not isinstance(low, (numbers.Integral, np.integer, np.float)):
+    if not isinstance(low, numbers.Real):
         raise TypeError('low is set to {low}. Not numerical'.format(low=low))
 
-    if not isinstance(high, (numbers.Integral, np.integer, np.float)):
+    if not isinstance(high, numbers.Real):
         raise TypeError('high is set to {high}. Not numerical'.format(
             high=high))
+
+    if any(value != value for value in (param, low, high)):
+        raise ValueError('NaN is not a valid parameter or bound')
 
     # at least one of the bounds should be specified
     if low is MIN_INT and high is MAX_INT:
@@ -228,7 +231,7 @@ def precision_n_scores(y, y_pred, n=None):
     y = column_or_1d(y)
     y_pred = column_or_1d(y_pred)
 
-    return precision_score(y, y_pred)
+    return precision_score(y, y_pred) if np.any(y_pred) else 0.0
 
 
 def get_label_n(y, y_pred, n=None):
@@ -254,10 +257,10 @@ def get_label_n(y, y_pred, n=None):
     Examples
     --------
     >>> from pyod.utils.utility import get_label_n
-    >>> y = [0, 1, 1, 0, 0, 0]
+    >>> y = [0, 1, 1, 0, 0]
     >>> y_pred = [0.1, 0.5, 0.3, 0.2, 0.7]
-    >>> get_label_n(y, y_pred)
-    >>> [0, 1, 0, 0, 1]
+    >>> get_label_n(y, y_pred).tolist()
+    [0, 1, 0, 0, 1]
 
     """
 
@@ -266,18 +269,14 @@ def get_label_n(y, y_pred, n=None):
     y_pred = column_or_1d(y_pred)
 
     check_consistent_length(y, y_pred)
-    y_len = len(y)  # the length of targets
-
-    # calculate the percentage of outliers
-    if n is not None:
-        outliers_fraction = n / y_len
-    else:
-        outliers_fraction = np.count_nonzero(y) / y_len
-
-    threshold = scoreatpercentile(y_pred, 100 * (1 - outliers_fraction))
-    y_pred = (y_pred > threshold).astype('int')
-
-    return y_pred
+    if n is None:
+        n = np.count_nonzero(y)
+    if isinstance(n, bool) or not isinstance(n, numbers.Integral):
+        raise TypeError('n must be an integer')
+    labels = np.zeros(len(y_pred), dtype=int)
+    if n != 0:
+        labels[argmaxn(y_pred, n)] = 1
+    return labels
 
 
 def argmaxn(value_list, n, order='desc'):
@@ -301,27 +300,28 @@ def argmaxn(value_list, n, order='desc'):
     Returns
     -------
     index_list : numpy array of shape (n,)
-        The index of the top n elements.
+        Indices in input order. Earlier elements win ties at the cutoff.
     """
 
     value_list = column_or_1d(value_list)
     length = len(value_list)
 
-    # validate the choice of n
+    if isinstance(n, bool) or not isinstance(n, numbers.Integral):
+        raise TypeError('n must be an integer')
     check_parameter(n, 1, length, include_left=True, include_right=True,
                     param_name='n')
+    if order not in ('asc', 'desc'):
+        raise ValueError("order must be 'asc' or 'desc'")
+    if not np.isfinite(value_list).all():
+        raise ValueError('Scores must be finite')
 
-    # for the smallest n, flip the value
-    if order != 'desc':
-        n = length - n
-
-    value_sorted = np.partition(value_list, length - n)
-    threshold = value_sorted[int(length - n)]
-
-    if order == 'desc':
-        return np.where(np.greater_equal(value_list, threshold))[0]
-    else:  # return the index of n smallest elements
-        return np.where(np.less(value_list, threshold))[0]
+    # Partition once, then fill only the required number of tied slots.
+    pivot = length - n if order == 'desc' else n - 1
+    threshold = np.partition(value_list, pivot)[pivot]
+    selected = value_list > threshold if order == 'desc' else value_list < threshold
+    needed = n - np.count_nonzero(selected)
+    selected[np.flatnonzero(value_list == threshold)[:needed]] = True
+    return np.flatnonzero(selected)
 
 
 def invert_order(scores, method='multiplication'):
@@ -374,11 +374,8 @@ def _sklearn_version_20():
         True if sklearn.__version__ is newer than 0.20.0
 
     """
-    sklearn_version = str(sklearn.__version__)
-    if int(sklearn_version.split(".")[1]) > 19:
-        return True
-    else:
-        return False
+    major, minor = sklearn.__version__.split(".")[:2]
+    return (int(major), int(minor)) >= (0, 20)
 
 
 def generate_bagging_indices(random_state, bootstrap_features, n_features,

@@ -10,6 +10,10 @@ from __future__ import print_function
 from sklearn.neighbors import LocalOutlierFactor
 from sklearn.utils.validation import check_is_fitted
 from sklearn.utils.validation import check_array
+try:
+    from sklearn.utils.validation import validate_data
+except ImportError:  # scikit-learn < 1.6
+    validate_data = None
 
 from .base import BaseDetector
 from ..utils.utility import invert_order
@@ -132,7 +136,8 @@ class LOF(BaseDetector):
     def __init__(self, n_neighbors=20, algorithm='auto', leaf_size=30,
                  metric='minkowski', p=2, metric_params=None,
                  contamination=0.1, n_jobs=1):
-        super(LOF, self).__init__(contamination=contamination)
+        # Defer validation until fit, including after set_params or cloning.
+        self.contamination = contamination
         self.n_neighbors = n_neighbors
         self.algorithm = algorithm
         self.leaf_size = leaf_size
@@ -154,7 +159,9 @@ class LOF(BaseDetector):
             The ground truth of the input samples (labels).
         """
         # validate inputs X and y (optional)
-        X = check_array(X)
+        self._validate_contamination()
+        X = validate_data(self, X) if validate_data is not None else check_array(X)
+        self.n_features_in_ = X.shape[1]
         self._set_n_classes(y)
 
         self.detector_ = LocalOutlierFactor(n_neighbors=self.n_neighbors,
@@ -165,6 +172,9 @@ class LOF(BaseDetector):
                                             metric_params=self.metric_params,
                                             contamination=self.contamination,
                                             n_jobs=self.n_jobs)
+        # Current scikit-learn enables score_samples only in novelty mode.
+        if _sklearn_version_20():
+            self.detector_.set_params(novelty=True)
         self.detector_.fit(X=X, y=y)
 
         # Invert decision_scores_. Outliers comes with higher outlier scores
@@ -194,10 +204,12 @@ class LOF(BaseDetector):
 
         check_is_fitted(self, ['decision_scores_', 'threshold_', 'labels_'])
 
+        if validate_data is not None:
+            X = validate_data(self, X, reset=False)
         # Invert outlier scores. Outliers comes with higher outlier scores
         # noinspection PyProtectedMember
         if _sklearn_version_20():
-            return invert_order(self.detector_._score_samples(X))
+            return invert_order(self.detector_.score_samples(X))
         else:
             return invert_order(self.detector_._decision_function(X))
 

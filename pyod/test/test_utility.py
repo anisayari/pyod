@@ -7,10 +7,7 @@ import os
 import sys
 
 import unittest
-from sklearn.utils.testing import assert_equal
-# noinspection PyProtectedMember
-from sklearn.utils.testing import assert_allclose
-from sklearn.utils.testing import assert_raises
+from numpy.testing import assert_equal, assert_allclose, assert_raises
 from sklearn.metrics import precision_score
 from sklearn.utils import check_random_state
 
@@ -202,6 +199,27 @@ class TestMetrics(unittest.TestCase):
 
         labels = score_to_label(manual_scores, outliers_fraction=0.3)
         assert_allclose(labels, [0, 0, 0, 0, 0, 1, 0, 1, 1, 0])
+
+    def test_exact_cardinality_with_ties(self):
+        values = [5, 1, 5, 9, 1]
+        assert_equal(argmaxn(values, 2), [0, 3])
+        assert_equal(argmaxn(values, 1, order='asc'), [1])
+        assert_equal(argmaxn(values, 5, order='asc'), np.arange(5))
+        assert_equal(get_label_n([1] * 5, values), [1] * 5)
+        assert_equal(get_label_n([0] * 5, values), [0] * 5)
+        assert_equal(get_label_n([0, 1, 1], [1, 1, 1]), [1, 1, 0])
+        assert_equal(precision_n_scores([1, 0, 1], [1, 1, 1]), 0.5)
+
+    def test_invalid_selection(self):
+        with assert_raises(ValueError):
+            argmaxn([1, 2], 1, order='typo')
+        with assert_raises(ValueError):
+            argmaxn([np.nan, 2], 1)
+        with assert_raises(ValueError):
+            check_parameter(np.nan, low=0)
+        with assert_raises(TypeError):
+            argmaxn([1, 2], 1.5)
+        assert_equal(check_parameter(np.float32(0.5), 0, 1), True)
 
     def test_argmaxn(self):
         ind = argmaxn(self.value_lists, 3)
